@@ -1,0 +1,313 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [pgcrypto, pg_trgm, postgis]
+}
+
+enum TenantStatus {
+  TRIAL
+  ACTIVE
+  PAST_DUE
+  SUSPENDED
+  CANCELED
+}
+
+enum UserStatus {
+  INVITED
+  ACTIVE
+  DISABLED
+  LOCKED
+}
+
+enum TenantRole {
+  OWNER
+  TEAM_LEAD
+  AGENT
+  SUPPORT
+  READONLY
+}
+
+enum LeadStage {
+  NEW
+  CONTACTED
+  QUALIFIED
+  SITE_VISIT_SCHEDULED
+  NEGOTIATION
+  WON
+  LOST
+  DORMANT
+}
+
+enum LeadSource {
+  WEBSITE
+  REFERRAL
+  WALK_IN
+  SOCIAL
+  IMPORT
+  MANUAL
+}
+
+enum PropertyPurpose {
+  BUY
+  RENT
+}
+
+enum PropertyType {
+  APARTMENT
+  HOUSE
+  COMMERCIAL
+  LAND
+  OFFICE
+  RETAIL
+}
+
+enum PropertyStatus {
+  DRAFT
+  ACTIVE
+  RESERVED
+  SOLD
+  RENTED
+  INACTIVE
+}
+
+enum TaskKind {
+  CALL
+  WHATSAPP
+  SMS
+  EMAIL
+  SITE_VISIT
+  DOCUMENT
+  NEGOTIATION
+}
+
+enum TaskStatus {
+  OPEN
+  DONE
+  SKIPPED
+  OVERDUE
+}
+
+enum VisitorEventType {
+  PAGE_VIEW
+  PROPERTY_VIEW
+  LEAD_CAPTURE
+}
+
+model Tenant {
+  id              String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name            String       @db.VarChar(160)
+  slug            String       @unique @db.VarChar(80)
+  status          TenantStatus @default(TRIAL)
+  country         String       @default("NP") @db.Char(2)
+  timezone        String       @default("Asia/Kathmandu") @db.VarChar(80)
+  publicTrackKey  String       @unique @map("public_track_key") @db.VarChar(80)
+  allowedOrigins  String[]     @default([]) @map("allowed_origins")
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  users       User[]
+  leads       Lead[]
+  properties  PropertyListing[]
+  tasks       FollowUpTask[]
+
+  @@map("tenants")
+}
+
+model User {
+  id          String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String     @map("tenant_id") @db.Uuid
+  email       String     @db.VarChar(160)
+  fullName    String     @map("full_name") @db.VarChar(160)
+  phone       String?    @db.VarChar(40)
+  role        TenantRole @default(AGENT)
+  status      UserStatus @default(INVITED)
+  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant        Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assignedLeads Lead[] @relation("LeadAssignedAgent")
+  tasks         FollowUpTask[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, email])
+  @@index([tenantId, role, status])
+  @@map("users")
+}
+
+model Lead {
+  id                String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId          String      @map("tenant_id") @db.Uuid
+  assignedAgentId   String?     @map("assigned_agent_id") @db.Uuid
+  fullName          String      @map("full_name") @db.VarChar(160)
+  phone             String      @db.VarChar(40)
+  normalizedPhone   String      @map("normalized_phone") @db.VarChar(40)
+  alternatePhone    String?     @map("alternate_phone") @db.VarChar(40)
+  email             String?     @db.VarChar(160)
+  source            LeadSource
+  stage             LeadStage   @default(NEW)
+  purpose           PropertyPurpose
+  propertyType      PropertyType @map("property_type")
+  budgetMinMinor    Int         @map("budget_min_minor")
+  budgetMaxMinor    Int         @map("budget_max_minor")
+  currency          String      @default("NPR") @db.Char(3)
+  preferredLocations String[]   @map("preferred_locations")
+  bedroomsMin       Int?        @map("bedrooms_min")
+  bedroomsMax       Int?        @map("bedrooms_max")
+  readyToMoveOnly   Boolean     @default(false) @map("ready_to_move_only")
+  lastInteractionAt DateTime?   @map("last_interaction_at") @db.Timestamptz(6)
+  nextFollowUpAt    DateTime?   @map("next_follow_up_at") @db.Timestamptz(6)
+  lostReason        String?     @map("lost_reason") @db.VarChar(240)
+  createdAt         DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt         DateTime?   @map("deleted_at") @db.Timestamptz(6)
+
+  tenant        Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assignedAgent User?  @relation("LeadAssignedAgent", fields: [assignedAgentId], references: [id], onDelete: SetNull)
+  interactions  InteractionLog[]
+  tasks         FollowUpTask[]
+  matches       PropertyMatch[]
+  visitorEvents VisitorEvent[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, stage, nextFollowUpAt])
+  @@index([tenantId, assignedAgentId, stage])
+  @@index([tenantId, normalizedPhone])
+  @@map("leads")
+}
+
+model PropertyListing {
+  id            String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String         @map("tenant_id") @db.Uuid
+  title         String         @db.VarChar(220)
+  purpose       PropertyPurpose
+  propertyType  PropertyType   @map("property_type")
+  status        PropertyStatus @default(DRAFT)
+  city          String         @db.VarChar(120)
+  area          String         @db.VarChar(120)
+  latitude      Decimal?       @db.Decimal(9, 6)
+  longitude     Decimal?       @db.Decimal(9, 6)
+  geo           Unsupported("geography(Point,4326)")?
+  priceMinor    Int            @map("price_minor")
+  currency      String         @default("NPR") @db.Char(3)
+  bedrooms      Int?
+  readyToMove   Boolean        @default(false) @map("ready_to_move")
+  images        String[]       @default([])
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt     DateTime?      @map("deleted_at") @db.Timestamptz(6)
+
+  tenant        Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  matches       PropertyMatch[]
+  visitorEvents VisitorEvent[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, purpose, propertyType])
+  @@index([tenantId, city, area])
+  @@index([tenantId, priceMinor])
+  @@map("property_listings")
+}
+
+model PropertyMatch {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  leadId     String   @map("lead_id") @db.Uuid
+  propertyId String   @map("property_id") @db.Uuid
+  score      Int
+  reasons    String[] @default([])
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  lead     Lead            @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  property PropertyListing @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, leadId, propertyId])
+  @@index([tenantId, leadId, score])
+  @@map("property_matches")
+}
+
+model FollowUpTask {
+  id             String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String     @map("tenant_id") @db.Uuid
+  leadId         String     @map("lead_id") @db.Uuid
+  assignedUserId String     @map("assigned_user_id") @db.Uuid
+  kind           TaskKind
+  status         TaskStatus @default(OPEN)
+  title          String     @db.VarChar(180)
+  dueAt          DateTime   @map("due_at") @db.Timestamptz(6)
+  completedAt    DateTime?  @map("completed_at") @db.Timestamptz(6)
+  createdAt      DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant       Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lead         Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  assignedUser User   @relation(fields: [assignedUserId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, assignedUserId, status, dueAt])
+  @@index([tenantId, leadId, dueAt])
+  @@map("follow_up_tasks")
+}
+
+model InteractionLog {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  leadId    String   @map("lead_id") @db.Uuid
+  actorId   String?  @map("actor_id") @db.Uuid
+  channel   TaskKind
+  outcome   String   @db.VarChar(160)
+  notes     String?  @db.Text
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, leadId, createdAt])
+  @@map("interaction_logs")
+}
+
+model VisitorEvent {
+  id              String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String           @map("tenant_id") @db.Uuid
+  sessionId       String           @map("session_id") @db.VarChar(120)
+  leadId          String?          @map("lead_id") @db.Uuid
+  propertyId      String?          @map("property_id") @db.Uuid
+  type            VisitorEventType
+  path            String           @db.VarChar(500)
+  city            String?          @db.VarChar(120)
+  region          String?          @db.VarChar(120)
+  country         String?          @db.Char(2)
+  durationSeconds Int?             @map("duration_seconds")
+  ipHash          String?          @map("ip_hash") @db.VarChar(96)
+  userAgent       String?          @map("user_agent") @db.VarChar(500)
+  occurredAt      DateTime         @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  lead     Lead?            @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  property PropertyListing? @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, sessionId, occurredAt])
+  @@index([tenantId, leadId, occurredAt])
+  @@index([tenantId, propertyId, occurredAt])
+  @@map("visitor_events")
+}
+
+model AuditLog {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  entityType String   @map("entity_type") @db.VarChar(80)
+  entityId   String   @map("entity_id") @db.Uuid
+  action     String   @db.VarChar(80)
+  diff       Json?
+  occurredAt DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, entityType, entityId, occurredAt])
+  @@map("audit_logs")
+}
